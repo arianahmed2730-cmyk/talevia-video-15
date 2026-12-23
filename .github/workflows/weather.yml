@@ -1,0 +1,63 @@
+name: Talevia Weather Video
+on:
+  workflow_dispatch:
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: |
+          Z=$(ls -t talevia_weather*.zip 2>/dev/null | head -1)
+          test -n "$Z" || { echo "talevia_weather.zip not found in the repository root"; exit 1; }
+          unzip -q "$Z" -d work
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Download real satellite map (Esri World Imagery)
+        run: |
+          pip install -q pillow
+          cd work && python download_map.py
+      - uses: actions/upload-artifact@v4
+        with: { name: work, path: work, retention-days: 1 }
+
+  render:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: work, path: work }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Install
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q numpy pillow opencv-python-headless
+      - name: Render part ${{ matrix.part }}
+        run: cd work && python render.py part ${{ matrix.part }} 10 part_${{ matrix.part }}.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: work/part_${{ matrix.part }}.mp4
+          retention-days: 1
+
+  merge:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: work, path: work }
+      - uses: actions/download-artifact@v4
+        with: { pattern: part-*, path: work, merge-multiple: true }
+      - name: Join parts and add sound
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          cd work
+          for i in 0 1 2 3 4 5 6 7 8 9; do echo "file 'part_$i.mp4'"; done > list.txt
+          ffmpeg -v error -f concat -safe 0 -i list.txt -i assets/audio.m4a -map 0:v -map 1:a -c copy -movflags +faststart ../talevia_weather_final.mp4
+      - uses: actions/upload-artifact@v4
+        with: { name: FINAL-VIDEO, path: talevia_weather_final.mp4 }
